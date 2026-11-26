@@ -1047,36 +1047,6 @@
 }
 
 
-/* Botón guardar */
-
-.ra-save-note {
-  display: block;
-
-  margin: 4px auto 0;
-
-  padding: 0;
-
-  background: transparent;
-
-  border: none;
-
-  color: var(--ra-teal);
-
-  font-family: inherit;
-
-  font-size: 9px;
-  font-weight: 700;
-
-  cursor: pointer;
-}
-
-.ra-save-note:hover {
-  color: var(--ra-navy);
-
-  text-decoration: underline;
-}
-
-
 /* =========================================================
    TOTAL DEL RA
 ========================================================= */
@@ -1430,4 +1400,294 @@
 
 .ra-table-wrapper::-webkit-scrollbar-thumb:hover {
   background: #aebdc6;
+}
+
+/* Filtro de estudiantes */
+
+.ra-student-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+
+  padding: 0 28px 16px;
+}
+
+.ra-student-filter input {
+  flex: 1;
+  min-width: 220px;
+  max-width: 420px;
+
+  padding: 9px 14px;
+
+  border: 1px solid var(--ra-border);
+  border-radius: 10px;
+
+  background: var(--ra-white);
+  color: var(--ra-text);
+
+  font-size: 13px;
+}
+
+.ra-student-filter input:focus {
+  outline: none;
+  border-color: var(--ra-teal);
+  box-shadow: 0 0 0 3px var(--ra-teal-light);
+}
+
+.ra-student-filter span {
+  color: var(--ra-muted);
+  font-size: 12px;
+}
+
+
+/* =========================================================
+   CREAR / EDITAR RA
+========================================================= */
+
+.ra-create-card.editing {
+  grid-template-columns:
+    auto
+    minmax(200px, 1fr)
+    110px
+    minmax(190px, 250px)
+    130px
+    auto;
+
+  border-color: #79bbb5;
+}
+
+.ra-form-options {
+  grid-column: 1 / -1;
+
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ra-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+
+  color: var(--ra-text);
+  font-size: 13px;
+
+  cursor: pointer;
+}
+
+.ra-create-card .ra-checkbox input {
+  width: 16px;
+  min-height: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+
+  accent-color: var(--ra-teal);
+}
+
+.ra-cancel-button,
+.ra-edit-button {
+  min-height: 32px;
+  padding: 0 13px;
+
+  border: 1px solid #d9e3e8;
+  border-radius: 8px;
+
+  background: var(--ra-white);
+  color: var(--ra-text);
+
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+
+  cursor: pointer;
+}
+
+.ra-edit-button {
+  color: var(--ra-teal);
+  border-color: #b9dcd8;
+}
+
+.ra-cancel-button:hover,
+.ra-edit-button:hover {
+  background: var(--ra-teal-light);
+}
+
+@media (max-width: 1100px) {
+  .ra-create-card.editing {
+    grid-template-columns: auto 1fr 1fr auto;
+  }
+}
+
+@media (max-width: 750px) {
+  .ra-create-card.editing {
+    grid-template-columns: 1fr;
+  }
+}
+
+
+/* =========================================================
+   GUARDADO ÚNICO, ESTADO Y EDICIÓN DE ACTIVIDADES
+========================================================= */
+
+/* La barra de acciones queda visible al bajar por la tabla */
+.ra-actions {
+  position: sticky;
+  bottom: 12px;
+  z-index: 5;
+}
+
+.ra-save-state > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ra-save-state small {
+  color: #95a6b3;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.ra-save-state.pendiente {
+  color: #b45309;
+}
+
+.ra-save-state.pendiente span {
+  background: var(--ra-warning);
+}
+
+.ra-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  transform: none;
+}
+
+/* Casilla con un cambio que aún no se ha guardado */
+.ra-grade-cell input.sin-guardar {
+  border-color: #f0c47a;
+  background: #fffaf0;
+}
+
+/* Nota final calculada por el backend */
+.ra-final-cell {
+  min-width: 90px;
+  text-align: center;
+}
+
+.ra-final-cell strong {
+  color: var(--ra-navy);
+  font-size: 13px;
+}
+
+.ra-final-cell small {
+  display: block;
+  margin-top: 2px;
+  color: var(--ra-success);
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.ra-final-cell > span {
+  color: #b3c0c9;
+}
+
+/* Botones de editar / eliminar en cada actividad */
+.ra-activity-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+
+  width: 20px;
+  height: 20px;
+  padding: 0;
+
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+
+  color: #8aa0b0;
+  cursor: pointer;
+}
+
+.ra-activity-pill .ra-activity-action:first-of-type {
+  margin-left: 2px;
+}
+
+.ra-activity-action:hover:not(:disabled) {
+  background: var(--ra-teal-light);
+  color: var(--ra-teal);
+}
+
+.ra-activity-action.eliminar:hover:not(:disabled) {
+  background: #fdeeee;
+  color: var(--ra-danger);
+}
+
+.ra-activity-action:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Formulario de edición de una actividad */
+.ra-activity-edit {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+
+  padding: 6px 8px;
+
+  background: #fffaf0;
+  border: 1px solid #f0c47a;
+  border-radius: 12px;
+}
+
+.ra-activity-edit input,
+.ra-activity-edit select {
+  height: 28px;
+  padding: 0 8px;
+
+  border: 1px solid #d6e0e6;
+  border-radius: 6px;
+
+  font-family: inherit;
+  font-size: 11px;
+}
+
+.ra-activity-edit input {
+  min-width: 160px;
+}
+
+.ra-activity-edit select {
+  max-width: 220px;
+}
+
+.ra-activity-edit button {
+  height: 28px;
+  padding: 0 10px;
+
+  background: white;
+  border: 1px solid #cbdde0;
+  border-radius: 6px;
+
+  color: var(--ra-muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ra-activity-edit button.guardar {
+  background: var(--ra-teal);
+  border-color: var(--ra-teal);
+  color: white;
+}
+
+.ra-activity-edit button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }

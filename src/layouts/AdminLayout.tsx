@@ -29,7 +29,7 @@ import { useEffect, useState } from "react";
 
 import "../Styles/AdminLayout.css";
 import "../Styles/AppShell.css";
-
+import logoMir from "../Componentes/imagenes/logo-mir.png";
 const ADMIN = "Administrador";
 
 const COORDS = [
@@ -290,7 +290,7 @@ const AdminLayout = () => {
           <div className="logo-area">
 
             <img
-             
+              src={logoMir}
               alt="MIR Calificaciones"
               className="logo-img"
             />

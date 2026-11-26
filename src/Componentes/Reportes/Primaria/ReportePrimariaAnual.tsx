@@ -131,7 +131,8 @@ const ReportePrimariaAnual = ({ reportes, centro, grado }: Props) => {
                       <td className="rpa-materia">{nombreMateria}</td>
 
                       {["c1", "c2", "c3"].map((comp) =>
-                        ["p1", "rp1", "p2", "rp2", "p3", "rp3", "p4", "rp4"].map((p) => (
+                        // El backend envía la recuperación como rP1..rP4
+                        ["p1", "rP1", "p2", "rP2", "p3", "rP3", "p4", "rP4"].map((p) => (
                           <td key={`${nombreMateria}-${comp}-${p}`}>
                             {celdaPeriodo(m, comp, p)}
                           </td>

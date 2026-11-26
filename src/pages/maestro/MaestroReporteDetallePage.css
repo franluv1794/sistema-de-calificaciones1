@@ -636,3 +636,10 @@
     margin-right: 20px;
   }
 }
+/* Recuperación pedagógica junto a la nota del período */
+.periodos-row .nota-recuperacion {
+  margin-left: 4px;
+  color: #b45309;
+  font-size: 0.75em;
+  font-weight: 600;
+}

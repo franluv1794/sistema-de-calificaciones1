@@ -3,6 +3,16 @@ import api from "../../api/axiosConfig";
 import { toast } from "react-toastify";
 import "../../Styles/ModuloCompetenciasPrimaria.css";
 import { confirmar } from "../../Componentes/Notificaciones/Notificaciones";
+import {
+  CeldaCompetencia,
+  armarPayloads,
+  clave,
+  esNotaValida,
+  estadoRecuperacion,
+  guardarNotasYRecuperaciones,
+  leerCalificaciones,
+  type CalificacionGuardada,
+} from "./recuperacionCompetencias";
 
 interface Props {
   idAsignacionDocente: number;
@@ -25,13 +35,6 @@ interface Estudiante {
   apellidos: string;
 }
 
-interface NotaExistente {
-  idEstudiante: number;
-  idCompetencia: number;
-  nota: number | null;
-  publicada: boolean;
-}
-
 const ModuloCompetenciasPrimaria = ({
   idAsignacionDocente,
   idPeriodo,
@@ -39,14 +42,13 @@ const ModuloCompetenciasPrimaria = ({
   const [competencias, setCompetencias] = useState<Competencia[]>([]);
   const [listaEstudiantes, setListaEstudiantes] = useState<Estudiante[]>([]);
   const [notas, setNotas] = useState<Record<string, string>>({});
+  const [recuperaciones, setRecuperaciones] = useState<Record<string, string>>({});
+  const [guardadas, setGuardadas] = useState<Record<string, CalificacionGuardada>>({});
   const [puedeEditar, setPuedeEditar] = useState(false);
   const [cargando, setCargando] = useState(false);
   const [guardando, setGuardando] = useState(false);
   const [materia, setMateria] = useState("");
   const [periodo, setPeriodo] = useState("");
-
-  const clave = (idEstudiante: number, idCompetencia: number) =>
-    `${idEstudiante}-${idCompetencia}`;
 
   const cargarCaptura = async () => {
     if (!idAsignacionDocente || !idPeriodo) return;
@@ -68,25 +70,25 @@ const ModuloCompetenciasPrimaria = ({
         nombres: e.nombres ?? e.Nombres ?? "",
         apellidos: e.apellidos ?? e.Apellidos ?? "",
       }));
-      const calificaciones: NotaExistente[] = (data.calificaciones ?? data.Calificaciones ?? []).map((n: any) => ({
-        idEstudiante: n.idEstudiante ?? n.IdEstudiante,
-        idCompetencia: n.idCompetencia ?? n.IdCompetencia,
-        nota: n.nota ?? n.Nota ?? n.promedio ?? n.Promedio ?? null,
-        publicada: n.publicada ?? n.Publicada ?? false,
-      }));
+      const calificaciones = leerCalificaciones(data.calificaciones ?? data.Calificaciones ?? []);
 
       const notasIniciales: Record<string, string> = {};
-      calificaciones.forEach((n) => {
-        notasIniciales[clave(n.idEstudiante, n.idCompetencia)] =
-          n.nota == null ? "" : String(n.nota);
+      const recuperacionesIniciales: Record<string, string> = {};
+      Object.entries(calificaciones).forEach(([k, c]) => {
+        notasIniciales[k] = c.nota;
+        recuperacionesIniciales[k] = c.notaRecuperacion;
       });
       setCompetencias(competenciasApi);
-      setListaEstudiantes(estudiantesApi);
+      setListaEstudiantes(
+        [...estudiantesApi].sort((a: Estudiante, b: Estudiante) =>
+          `${a.apellidos} ${a.nombres}`.localeCompare(`${b.apellidos} ${b.nombres}`, "es", { sensitivity: "base" })
+        )
+      );
       setNotas(notasIniciales);
-      console.log("RESPUESTA CAPTURA DIRECTA:", data);
-console.log("PUEDE EDITAR:", data.puedeEditar, data.PuedeEditar);
+      setRecuperaciones(recuperacionesIniciales);
+      setGuardadas(calificaciones);
       setPuedeEditar(Boolean(data.puedeEditar ?? data.PuedeEditar));
-      
+
       setMateria(data.materia ?? data.Materia ?? "");
       setPeriodo(data.periodo ?? data.Periodo ?? "");
     } catch (error: any) {
@@ -113,8 +115,15 @@ console.log("PUEDE EDITAR:", data.puedeEditar, data.PuedeEditar);
   );
 
   const cambiarNota = (idEstudiante: number, idCompetencia: number, valor: string) => {
-    if (valor !== "" && (!/^\d+(\.\d{0,2})?$/.test(valor) || Number(valor) < 0 || Number(valor) > 100)) return;
+    if (!esNotaValida(valor, 100)) return;
     setNotas((actuales) => ({ ...actuales, [clave(idEstudiante, idCompetencia)]: valor }));
+  };
+
+  const cambiarRecuperacion = (idEstudiante: number, idCompetencia: number, valor: string) => {
+    const k = clave(idEstudiante, idCompetencia);
+    const { maximo } = estadoRecuperacion(notas[k] ?? "", guardadas[k]);
+    if (!esNotaValida(valor, maximo)) return;
+    setRecuperaciones((actuales) => ({ ...actuales, [k]: valor }));
   };
 
   const guardarNotas = async () => {
@@ -127,14 +136,12 @@ console.log("PUEDE EDITAR:", data.puedeEditar, data.PuedeEditar);
       return;
     }
 
-    const payloadNotas = listaEstudiantes.flatMap((estudiante) =>
-      competencias
-        .filter((competencia) => (notas[clave(estudiante.idEstudiante, competencia.idCompetencia)] ?? "").trim() !== "")
-        .map((competencia) => ({
-          idEstudiante: estudiante.idEstudiante,
-          idCompetencia: competencia.idCompetencia,
-          nota: Number(notas[clave(estudiante.idEstudiante, competencia.idCompetencia)]),
-        }))
+    const { payloadNotas, payloadRecuperaciones, errores } = armarPayloads(
+      listaEstudiantes.map((e) => e.idEstudiante),
+      competencias.map((c) => c.idCompetencia),
+      notas,
+      recuperaciones,
+      guardadas
     );
 
     if (!payloadNotas.length) {
@@ -142,22 +149,23 @@ console.log("PUEDE EDITAR:", data.puedeEditar, data.PuedeEditar);
       return;
     }
 
+    if (errores.length) {
+      toast.warning(`Hay ${errores.length} recuperación(es) por encima del máximo permitido. Corrígelas antes de guardar.`);
+      return;
+    }
+
     setGuardando(true);
     try {
-      await api.put("/CalificacionesCompetenciasPeriodo/guardar-directas", {
+      const ok = await guardarNotasYRecuperaciones({
         idAsignacionDocente,
         idPeriodoPublicacion: Number(idPeriodo),
         notas: payloadNotas,
+        recuperaciones: payloadRecuperaciones,
       });
-      toast.success("Notas directas guardadas correctamente.");
-      await cargarCaptura();
-    } catch (error: any) {
-      console.error("Error guardando notas directas:", error);
-      toast.error(
-        typeof error.response?.data === "string"
-          ? error.response.data
-          : error.response?.data?.mensaje ?? "No se pudieron guardar las notas."
-      );
+      if (ok) {
+        toast.success("Notas directas guardadas correctamente.");
+        await cargarCaptura();
+      }
     } finally {
       setGuardando(false);
     }
@@ -243,25 +251,25 @@ console.log("PUEDE EDITAR:", data.puedeEditar, data.PuedeEditar);
                 </tr>
               </thead>
               <tbody>
-                {listaEstudiantes.map((estudiante) => (
+                {listaEstudiantes.map((estudiante, posicion) => (
                   <tr key={estudiante.idEstudiante}>
                     <td>
+                      <span className="numero-estudiante">{posicion + 1}</span>
                       <strong>{estudiante.apellidos}, {estudiante.nombres}</strong>
                       {estudiante.matricula && <small>{estudiante.matricula}</small>}
                     </td>
                     {competencias.map((competencia) => {
-                      const valor = notas[clave(estudiante.idEstudiante, competencia.idCompetencia)] ?? "";
+                      const k = clave(estudiante.idEstudiante, competencia.idCompetencia);
                       return (
                         <td key={competencia.idCompetencia}>
-                          <input
-                            aria-label={`Nota de ${estudiante.nombres} ${estudiante.apellidos} en ${competencia.codigo}`}
-                            type="number"
-                            min="0"
-                            max="100"
-                            step="0.01"
-                            value={valor}
-                            disabled={!puedeEditar || guardando}
-                            onChange={(e) => cambiarNota(estudiante.idEstudiante, competencia.idCompetencia, e.target.value)}
+                          <CeldaCompetencia
+                            etiqueta={`${estudiante.nombres} ${estudiante.apellidos} en ${competencia.codigo}`}
+                            nota={notas[k] ?? ""}
+                            recuperacion={recuperaciones[k] ?? ""}
+                            guardada={guardadas[k]}
+                            deshabilitada={!puedeEditar || guardando}
+                            onNota={(v) => cambiarNota(estudiante.idEstudiante, competencia.idCompetencia, v)}
+                            onRecuperacion={(v) => cambiarRecuperacion(estudiante.idEstudiante, competencia.idCompetencia, v)}
                           />
                         </td>
                       );
@@ -271,7 +279,7 @@ console.log("PUEDE EDITAR:", data.puedeEditar, data.PuedeEditar);
               </tbody>
             </table>
           </div>
-          <p className="captura-directa-ayuda">Introduce una nota entre 0 y 100 por competencia. Deja en blanco las notas que todavía no deseas registrar.</p>
+          <p className="captura-directa-ayuda">Introduce una nota entre 0 y 100 por competencia. Si la nota es menor que 70 se habilita la recuperación (RP), que vale como máximo 100 − nota. Deja en blanco las notas que todavía no deseas registrar.</p>
           <button type="button" onClick={() => void guardarNotas()} disabled={!puedeEditar || guardando}>
             {guardando ? "Guardando..." : "Guardar calificaciones"}
           </button>

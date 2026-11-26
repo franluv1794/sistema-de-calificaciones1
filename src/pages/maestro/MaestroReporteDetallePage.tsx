@@ -59,6 +59,32 @@ const formatearNota = (nota: any) => {
     : numero.toFixed(2);
 };
 
+// Nota original del período y, si la hay, su recuperación (rP1..rP4).
+// El resultado final ya incluye la recuperación (lo calcula el backend).
+const notaPeriodo = (competencia: any, periodo: number) => {
+  const nota =
+    competencia?.[`P${periodo}`] ??
+    competencia?.[`p${periodo}`];
+
+  const recuperacion =
+    competencia?.[`rP${periodo}`] ??
+    competencia?.[`RP${periodo}`];
+
+  return (
+    <>
+      {formatearNota(nota)}
+      {recuperacion != null && recuperacion !== "" && (
+        <small
+          className="nota-recuperacion"
+          title="Recuperación pedagógica"
+        >
+          {" "}RP {formatearNota(recuperacion)}
+        </small>
+      )}
+    </>
+  );
+};
+
 const MaestroReporteDetallePage = () => {
   const { idCurso } = useParams();
   const location = useLocation();
@@ -388,9 +414,7 @@ const MaestroReporteDetallePage = () => {
                       <div className="estudiante-identidad">
 
                         <div className="estudiante-avatar">
-                          {estudiante
-                            .charAt(0)
-                            .toUpperCase()}
+                          {index + 1}
                         </div>
 
                         <div>
@@ -549,24 +573,15 @@ const MaestroReporteDetallePage = () => {
                         </span>
 
                         <strong>
-                          {formatearNota(
-                            c1?.P1 ??
-                            c1?.p1
-                          )}
+                          {notaPeriodo(c1, 1)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c2?.P1 ??
-                            c2?.p1
-                          )}
+                          {notaPeriodo(c2, 1)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c3?.P1 ??
-                            c3?.p1
-                          )}
+                          {notaPeriodo(c3, 1)}
                         </strong>
 
                       </div>
@@ -578,24 +593,15 @@ const MaestroReporteDetallePage = () => {
                         </span>
 
                         <strong>
-                          {formatearNota(
-                            c1?.P2 ??
-                            c1?.p2
-                          )}
+                          {notaPeriodo(c1, 2)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c2?.P2 ??
-                            c2?.p2
-                          )}
+                          {notaPeriodo(c2, 2)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c3?.P2 ??
-                            c3?.p2
-                          )}
+                          {notaPeriodo(c3, 2)}
                         </strong>
 
                       </div>
@@ -607,24 +613,15 @@ const MaestroReporteDetallePage = () => {
                         </span>
 
                         <strong>
-                          {formatearNota(
-                            c1?.P3 ??
-                            c1?.p3
-                          )}
+                          {notaPeriodo(c1, 3)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c2?.P3 ??
-                            c2?.p3
-                          )}
+                          {notaPeriodo(c2, 3)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c3?.P3 ??
-                            c3?.p3
-                          )}
+                          {notaPeriodo(c3, 3)}
                         </strong>
 
                       </div>
@@ -636,24 +633,15 @@ const MaestroReporteDetallePage = () => {
                         </span>
 
                         <strong>
-                          {formatearNota(
-                            c1?.P4 ??
-                            c1?.p4
-                          )}
+                          {notaPeriodo(c1, 4)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c2?.P4 ??
-                            c2?.p4
-                          )}
+                          {notaPeriodo(c2, 4)}
                         </strong>
 
                         <strong>
-                          {formatearNota(
-                            c3?.P4 ??
-                            c3?.p4
-                          )}
+                          {notaPeriodo(c3, 4)}
                         </strong>
 
                       </div>

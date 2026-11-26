@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import api from "../../api/axiosConfig";
 import ReportePrimariaAnual from "../../Componentes/Reportes/Primaria/ReportePrimariaAnual";
 import ReporteSecundariaAnual from "../../Componentes/Reportes/Secundaria/ReporteSecundariaAnual";
 import ReportePolitecnicoAnual from "../../Componentes/Reportes/Politecnico/ReportePolitecnicoAnual";
 import "../../Styles/ReportesPrint.css";
+import { prepararImpresion, limpiarImpresion } from "../../Componentes/Reportes/ajusteImpresion";
 import { toast } from "react-toastify";
 import { mensajeError } from "../../Componentes/Notificaciones/Notificaciones";
 interface Estudiante {
@@ -36,6 +37,12 @@ interface MateriaReporte {
   C3?: number | null;
   c4?: number | null;
   C4?: number | null;
+  // Recuperación de cada competencia en el período (null si no tiene)
+  rC1?: number | null;
+  rC2?: number | null;
+  rC3?: number | null;
+  rC4?: number | null;
+  // Calculado por el backend; ya incluye las recuperaciones
   promedioFinal?: number;
   PromedioFinal?: number;
 }
@@ -64,6 +71,8 @@ const ReportesPage = () => {
 
   const [resultado, setResultado] = useState<any>(null);
   const [mostrarTablaPendientes, setMostrarTablaPendientes] = useState(false);
+  const [filtroGradoAuditoria, setFiltroGradoAuditoria] = useState("");
+  const [filtroCursoAuditoria, setFiltroCursoAuditoria] = useState("");
   
   const [reportesPrimaria, setReportesPrimaria] = useState<ReporteEstudiante[]>([]);
   const [reportesSecundaria, setReportesSecundaria] = useState<ReporteEstudiante[]>([]);
@@ -92,6 +101,16 @@ const [centroReporteSecundaria, setCentroReporteSecundaria] = useState("");
       setPeriodos(resPeriodos.data);
     };
     cargar();
+  }, []);
+
+  // También aplica al imprimir con Ctrl+P, no solo con el botón.
+  useEffect(() => {
+    window.addEventListener("beforeprint", prepararImpresion);
+    window.addEventListener("afterprint", limpiarImpresion);
+    return () => {
+      window.removeEventListener("beforeprint", prepararImpresion);
+      window.removeEventListener("afterprint", limpiarImpresion);
+    };
   }, []);
 
   const limpiarReportes = () => {
@@ -260,6 +279,8 @@ const [centroReporteSecundaria, setCentroReporteSecundaria] = useState("");
     const res = await api.get(`/Reportes/maestros-pendientes?idPeriodoPublicacion=${idPeriodo}`);
     setResultado(res.data);
     setMostrarTablaPendientes(true);
+    setFiltroGradoAuditoria("");
+    setFiltroCursoAuditoria("");
     
     // Reseteamos las vistas de impresión
     setReportesPrimaria([]);
@@ -271,7 +292,39 @@ const [centroReporteSecundaria, setCentroReporteSecundaria] = useState("");
     setTituloReporte("Listado de Maestros con Calificaciones Pendientes");
   };
 
+  /* ---------- Auditoría: filtros por grado y curso ---------- */
+
+  const detalleAuditoria: any[] = resultado?.detalle ?? [];
+  const gradoDe = (item: any) => String(item.grado ?? item.Grado ?? "");
+  const cursoDe = (item: any) => String(item.curso ?? item.Curso ?? "");
+  const ordenar = (valores: string[]) =>
+    [...new Set(valores)].filter(Boolean).sort((a, b) => a.localeCompare(b, "es", { numeric: true }));
+
+  const gradosAuditoria = useMemo(() => ordenar(detalleAuditoria.map(gradoDe)), [detalleAuditoria]);
+
+  const cursosAuditoria = useMemo(
+    () =>
+      ordenar(
+        detalleAuditoria
+          .filter((item) => !filtroGradoAuditoria || gradoDe(item) === filtroGradoAuditoria)
+          .map(cursoDe)
+      ),
+    [detalleAuditoria, filtroGradoAuditoria]
+  );
+
+  const detalleFiltrado = detalleAuditoria.filter(
+    (item) =>
+      (!filtroGradoAuditoria || gradoDe(item) === filtroGradoAuditoria) &&
+      (!filtroCursoAuditoria || cursoDe(item) === filtroCursoAuditoria)
+  );
+
+  const hayFiltroAuditoria = Boolean(filtroGradoAuditoria || filtroCursoAuditoria);
+  const completadasFiltradas = detalleFiltrado.filter(
+    (item) => (item.estado ?? item.Estado) === "Completado"
+  ).length;
+
   const imprimir = () => {
+    prepararImpresion();
     window.print();
   };
 
@@ -480,19 +533,63 @@ const puedeVerPolitecnico =
       <div className="auditoria-resumen">
         <div className="resumen-item">
           <span>Total</span>
-          <strong>{resultado.totalAsignaciones}</strong>
+          <strong>{hayFiltroAuditoria ? detalleFiltrado.length : resultado.totalAsignaciones}</strong>
         </div>
 
         <div className="resumen-item completado">
           <span>Completadas</span>
-          <strong>{resultado.completadas}</strong>
+          <strong>{hayFiltroAuditoria ? completadasFiltradas : resultado.completadas}</strong>
         </div>
 
         <div className="resumen-item pendiente">
           <span>Pendientes</span>
-          <strong>{resultado.pendientes}</strong>
+          <strong>
+            {hayFiltroAuditoria ? detalleFiltrado.length - completadasFiltradas : resultado.pendientes}
+          </strong>
         </div>
       </div>
+    </div>
+
+    <div className="auditoria-filtros">
+      <select
+        value={filtroGradoAuditoria}
+        onChange={(e) => {
+          setFiltroGradoAuditoria(e.target.value);
+          setFiltroCursoAuditoria("");
+        }}
+      >
+        <option value="">Todos los grados</option>
+        {gradosAuditoria.map((g) => (
+          <option key={g} value={g}>{g}</option>
+        ))}
+      </select>
+
+      <select
+        value={filtroCursoAuditoria}
+        onChange={(e) => setFiltroCursoAuditoria(e.target.value)}
+      >
+        <option value="">Todos los cursos</option>
+        {cursosAuditoria.map((c) => (
+          <option key={c} value={c}>{c}</option>
+        ))}
+      </select>
+
+      {hayFiltroAuditoria && (
+        <button
+          type="button"
+          className="auditoria-limpiar"
+          onClick={() => {
+            setFiltroGradoAuditoria("");
+            setFiltroCursoAuditoria("");
+          }}
+        >
+          Limpiar filtros
+        </button>
+      )}
+
+      <span>
+        Mostrando {detalleFiltrado.length} de {detalleAuditoria.length}
+      </span>
     </div>
 
     <table className="auditoria-table">
@@ -510,7 +607,13 @@ const puedeVerPolitecnico =
       </thead>
 
       <tbody>
-        {resultado.detalle.map((item: any, index: number) => (
+        {detalleFiltrado.length === 0 && (
+          <tr>
+            <td colSpan={8}>No hay asignaciones para los filtros seleccionados.</td>
+          </tr>
+        )}
+
+        {detalleFiltrado.map((item: any, index: number) => (
          <tr
   key={index}
   className={
@@ -573,7 +676,7 @@ const puedeVerPolitecnico =
                 <div className="reporte-header">
                   <div>
                     <strong>{centroReportePrimaria}</strong>
-                    <p>Año Escolar 2025-2026 | Distrito Educativo 05-03</p>
+                    <p>Año Escolar 2026-2027 | Distrito Educativo 05-03</p>
                     <p>Calificaciones de Rendimiento | Nivel Primario</p>
                   </div>
                   <div className="fecha-reporte">{new Date().toLocaleDateString()}</div>
@@ -619,11 +722,11 @@ const puedeVerPolitecnico =
                       <tr key={i}>
                         <td>{m.materia ?? m.Materia}</td>
                         <td>{m.c1 ?? m.C1 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC1 ?? ""}</td>
                         <td>{m.c2 ?? m.C2 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC2 ?? ""}</td>
                         <td>{m.c3 ?? m.C3 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC3 ?? ""}</td>
                         <td>{m.promedioFinal ?? m.PromedioFinal ?? "-"}</td>
                         <td></td>
                       </tr>
@@ -680,6 +783,7 @@ const puedeVerPolitecnico =
                         Calificaciones / Competencias Fundamentales
                       </th>
 
+
                       <th rowSpan={3} className="observaciones-cell">
                         Observaciones
                       </th>
@@ -725,13 +829,13 @@ const puedeVerPolitecnico =
                       <tr key={i}>
                         <td>{m.materia ?? m.Materia}</td>
                         <td>{m.c1 ?? m.C1 ?? ""}</td>
-                        <td></td>
+                        <td>{m.rC1 ?? ""}</td>
                         <td>{m.c2 ?? m.C2 ?? ""}</td>
-                        <td></td>
+                        <td>{m.rC2 ?? ""}</td>
                         <td>{m.c3 ?? m.C3 ?? ""}</td>
-                        <td></td>
+                        <td>{m.rC3 ?? ""}</td>
                         <td>{m.c4 ?? m.C4 ?? ""}</td>
-                        <td></td>
+                        <td>{m.rC4 ?? ""}</td>
                         <td></td>
                       </tr>
                     ))}
@@ -756,7 +860,7 @@ const puedeVerPolitecnico =
                 <div className="reporte-header">
                   <div>
                   <strong>{centroReportePolitecnico}</strong>
-                    <p>Año Escolar 2025-2026 | Distrito Educativo 05-03</p>
+                    <p>Año Escolar 2026-2027 | Distrito Educativo 05-03</p>
                     <p>Calificaciones de Rendimiento | Nivel Politécnico</p>
                   </div>
                   <div className="fecha-reporte">{new Date().toLocaleDateString()}</div>
@@ -798,13 +902,13 @@ const puedeVerPolitecnico =
                       <tr key={i}>
                         <td>{m.materia ?? m.Materia}</td>
                         <td>{m.c1 ?? m.C1 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC1 ?? ""}</td>
                         <td>{m.c2 ?? m.C2 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC2 ?? ""}</td>
                         <td>{m.c3 ?? m.C3 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC3 ?? ""}</td>
                         <td>{m.c4 ?? m.C4 ?? "-"}</td>
-                        <td></td>
+                        <td>{m.rC4 ?? ""}</td>
                         <td>{m.promedioFinal ?? m.PromedioFinal ?? "-"}</td>
                       </tr>
                     ))}

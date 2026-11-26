@@ -7,6 +7,17 @@ import { toast } from "react-toastify";
 import "../../Styles/ModuloCompetenciasSecundaria.css";
 import { confirmar } from "../../Componentes/Notificaciones/Notificaciones";
 
+import {
+  CeldaCompetencia,
+  armarPayloads,
+  clave,
+  esNotaValida,
+  estadoRecuperacion,
+  guardarNotasYRecuperaciones,
+  leerCalificaciones,
+  type CalificacionGuardada,
+} from "./recuperacionCompetencias";
+
 interface Props {
 
   idAsignacionDocente: number;
@@ -57,6 +68,10 @@ const ModuloCompetenciasSecundaria = ({
 
   const [notas, setNotas] = useState<Record<string, string>>({});
 
+  const [recuperaciones, setRecuperaciones] = useState<Record<string, string>>({});
+
+  const [guardadas, setGuardadas] = useState<Record<string, CalificacionGuardada>>({});
+
   const [puedeEditar, setPuedeEditar] = useState(false);
 
   const [cargando, setCargando] = useState(false);
@@ -66,10 +81,6 @@ const ModuloCompetenciasSecundaria = ({
   const [materia, setMateria] = useState("");
 
   const [periodo, setPeriodo] = useState("");
-
-  const clave = (idEstudiante: number, idCompetencia: number) =>
-
-    `${idEstudiante}-${idCompetencia}`;
 
   const cargarCaptura = async () => {
 
@@ -129,7 +140,7 @@ const ModuloCompetenciasSecundaria = ({
 
       }));
 
-      const calificaciones = (
+      const calificaciones = leerCalificaciones(
 
         data.calificaciones ?? data.Calificaciones ?? []
 
@@ -137,25 +148,29 @@ const ModuloCompetenciasSecundaria = ({
 
       const notasIniciales: Record<string, string> = {};
 
-      calificaciones.forEach((n: any) => {
+      const recuperacionesIniciales: Record<string, string> = {};
 
-        const idEstudiante = n.idEstudiante ?? n.IdEstudiante;
+      Object.entries(calificaciones).forEach(([k, c]) => {
 
-        const idCompetencia = n.idCompetencia ?? n.IdCompetencia;
+        notasIniciales[k] = c.nota;
 
-        const nota = n.nota ?? n.Nota ?? n.promedio ?? n.Promedio ?? null;
-
-        notasIniciales[clave(idEstudiante, idCompetencia)] =
-
-          nota == null ? "" : String(nota);
+        recuperacionesIniciales[k] = c.notaRecuperacion;
 
       });
 
       setCompetencias(competenciasApi);
 
-      setListaEstudiantes(estudiantesApi);
+      setListaEstudiantes(
+        [...estudiantesApi].sort((a: Estudiante, b: Estudiante) =>
+          `${a.apellidos} ${a.nombres}`.localeCompare(`${b.apellidos} ${b.nombres}`, "es", { sensitivity: "base" })
+        )
+      );
 
       setNotas(notasIniciales);
+
+      setRecuperaciones(recuperacionesIniciales);
+
+      setGuardadas(calificaciones);
 
       setPuedeEditar(Boolean(data.puedeEditar ?? data.PuedeEditar));
 
@@ -215,21 +230,7 @@ const ModuloCompetenciasSecundaria = ({
 
   ) => {
 
-    if (
-
-      valor !== "" &&
-
-      (!/^\d+(\.\d{0,2})?$/.test(valor) ||
-
-        Number(valor) < 0 ||
-
-        Number(valor) > 100)
-
-    ) {
-
-      return;
-
-    }
+    if (!esNotaValida(valor, 100)) return;
 
     setNotas((actuales) => ({
 
@@ -238,6 +239,26 @@ const ModuloCompetenciasSecundaria = ({
       [clave(idEstudiante, idCompetencia)]: valor,
 
     }));
+
+  };
+
+  const cambiarRecuperacion = (
+
+    idEstudiante: number,
+
+    idCompetencia: number,
+
+    valor: string
+
+  ) => {
+
+    const k = clave(idEstudiante, idCompetencia);
+
+    const { maximo } = estadoRecuperacion(notas[k] ?? "", guardadas[k]);
+
+    if (!esNotaValida(valor, maximo)) return;
+
+    setRecuperaciones((actuales) => ({ ...actuales, [k]: valor }));
 
   };
 
@@ -259,39 +280,17 @@ const ModuloCompetenciasSecundaria = ({
 
     }
 
-    const payloadNotas = listaEstudiantes.flatMap((estudiante) =>
+    const { payloadNotas, payloadRecuperaciones, errores } = armarPayloads(
 
-      competencias
+      listaEstudiantes.map((e) => e.idEstudiante),
 
-        .filter(
+      competencias.map((c) => c.idCompetencia),
 
-          (competencia) =>
+      notas,
 
-            (
+      recuperaciones,
 
-              notas[
-
-                clave(estudiante.idEstudiante, competencia.idCompetencia)
-
-              ] ?? ""
-
-            ).trim() !== ""
-
-        )
-
-        .map((competencia) => ({
-
-          idEstudiante: estudiante.idEstudiante,
-
-          idCompetencia: competencia.idCompetencia,
-
-          nota: Number(
-
-            notas[clave(estudiante.idEstudiante, competencia.idCompetencia)]
-
-          ),
-
-        }))
+      guardadas
 
     );
 
@@ -303,11 +302,19 @@ const ModuloCompetenciasSecundaria = ({
 
     }
 
+    if (errores.length) {
+
+      toast.warning(`Hay ${errores.length} recuperación(es) por encima del máximo permitido. Corrígelas antes de guardar.`);
+
+      return;
+
+    }
+
     setGuardando(true);
 
     try {
 
-      await api.put("/CalificacionesCompetenciasPeriodo/guardar-directas", {
+      const ok = await guardarNotasYRecuperaciones({
 
         idAsignacionDocente,
 
@@ -315,27 +322,17 @@ const ModuloCompetenciasSecundaria = ({
 
         notas: payloadNotas,
 
+        recuperaciones: payloadRecuperaciones,
+
       });
 
-      toast.success("Calificaciones de secundaria guardadas correctamente.");
+      if (ok) {
 
-      await cargarCaptura();
+        toast.success("Calificaciones de secundaria guardadas correctamente.");
 
-    } catch (error: any) {
+        await cargarCaptura();
 
-      console.error("Error guardando calificaciones directas:", error);
-
-      toast.error(
-
-        typeof error.response?.data === "string"
-
-          ? error.response.data
-
-          : error.response?.data?.mensaje ??
-
-              "No se pudieron guardar las calificaciones."
-
-      );
+      }
 
     } finally {
 
@@ -476,11 +473,12 @@ const ModuloCompetenciasSecundaria = ({
 
               <tbody>
 
-                {listaEstudiantes.map((estudiante) => (
+                {listaEstudiantes.map((estudiante, posicion) => (
 
                   <tr key={estudiante.idEstudiante}>
 
                     <td>
+                      <span className="numero-estudiante">{posicion + 1}</span>
 
                       <strong>
 
@@ -498,132 +496,27 @@ const ModuloCompetenciasSecundaria = ({
 
                     {competencias.map((competencia) => {
 
-                      const valor =
+                      const k = clave(estudiante.idEstudiante, competencia.idCompetencia);
 
-                        notas[
-
-                          clave(
-
-                            estudiante.idEstudiante,
-
-                            competencia.idCompetencia
-
-                          )
-
-                        ] ?? "";
-
-                    
-  const publicarCalificaciones = async () => {
-    if (!puedeEditar) {
-      toast.warning("Este período no permite publicar calificaciones.");
-      return;
-    }
-
-    if (!competencias.length || !listaEstudiantes.length) {
-      toast.warning("No hay estudiantes o competencias para publicar.");
-      return;
-    }
-
-    const payloadNotas = listaEstudiantes.flatMap((estudiante) =>
-      competencias
-        .filter(
-          (competencia) =>
-            (notas[clave(estudiante.idEstudiante, competencia.idCompetencia)] ?? "").trim() !== ""
-        )
-        .map((competencia) => ({
-          idEstudiante: estudiante.idEstudiante,
-          idCompetencia: competencia.idCompetencia,
-          nota: Number(notas[clave(estudiante.idEstudiante, competencia.idCompetencia)]),
-        }))
-    );
-
-    if (!payloadNotas.length) {
-      toast.warning("Introduce al menos una nota antes de publicar.");
-      return;
-    }
-
-    if (
-      !(await confirmar({
-        titulo: "Guardar y publicar",
-        mensaje: "Se guardarán las notas actuales y se publicarán todas las calificaciones guardadas de esta materia y período. ¿Deseas continuar?",
-        textoConfirmar: "Sí, continuar",
-        tipo: "info",
-      }))
-    ) {
-      return;
-    }
-
-    setGuardando(true);
-    try {
-      // Primero guarda cualquier cambio que todavía esté en pantalla.
-      await api.put("/CalificacionesCompetenciasPeriodo/guardar-directas", {
-        idAsignacionDocente,
-        idPeriodoPublicacion: Number(idPeriodo),
-        notas: payloadNotas,
-      });
-
-      // Después publica las calificaciones guardadas de esta asignación y período.
-      await api.put(
-        "/CalificacionesCompetenciasPeriodo/publicar",
-        null,
-        {
-          params: {
-            idAsignacionDocente,
-            idPeriodoPublicacion: Number(idPeriodo),
-          },
-        }
-      );
-
-      toast.success("Calificaciones publicadas correctamente.");
-      await cargarCaptura();
-    } catch (error: any) {
-      console.error("Error publicando calificaciones:", error);
-      toast.error(
-        typeof error.response?.data === "string"
-          ? error.response.data
-          : error.response?.data?.mensaje ??
-              "No se pudieron publicar las calificaciones."
-      );
-    } finally {
-      setGuardando(false);
-    }
-  };
-
-  return (
+                      return (
 
                         <td key={competencia.idCompetencia}>
 
-                          <input
+                          <CeldaCompetencia
 
-                            aria-label={`Nota de ${estudiante.nombres} ${estudiante.apellidos} en ${competencia.codigo}`}
+                            etiqueta={`${estudiante.nombres} ${estudiante.apellidos} en ${competencia.codigo}`}
 
-                            type="number"
+                            nota={notas[k] ?? ""}
 
-                            min="0"
+                            recuperacion={recuperaciones[k] ?? ""}
 
-                            max="100"
+                            guardada={guardadas[k]}
 
-                            step="0.01"
+                            deshabilitada={!puedeEditar || guardando}
 
-                            placeholder="—"
+                            onNota={(v) => cambiarNota(estudiante.idEstudiante, competencia.idCompetencia, v)}
 
-                            value={valor}
-
-                            disabled={!puedeEditar || guardando}
-
-                            onChange={(e) =>
-
-                              cambiarNota(
-
-                                estudiante.idEstudiante,
-
-                                competencia.idCompetencia,
-
-                                e.target.value
-
-                              )
-
-                            }
+                            onRecuperacion={(v) => cambiarRecuperacion(estudiante.idEstudiante, competencia.idCompetencia, v)}
 
                           />
 
@@ -645,9 +538,11 @@ const ModuloCompetenciasSecundaria = ({
 
           <p className="captura-directa-ayuda">
 
-            Introduce una nota entre 0 y 100 por competencia. Deja en blanco
+            Introduce una nota entre 0 y 100 por competencia. Si la nota es
 
-            las notas que todavía no deseas registrar.
+            menor que 70 se habilita la recuperación (RP), que vale como máximo
+
+            100 − nota. Deja en blanco las notas que todavía no deseas registrar.
 
           </p>
 

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import api from "../../api/axiosConfig";
 import { toast } from "react-toastify";
+import { Pencil, Trash2 } from "lucide-react";
 import "../../Styles/ModuloRA.css";
-import { mensajeError } from "../../Componentes/Notificaciones/Notificaciones";
+import { confirmar, mensajeError } from "../../Componentes/Notificaciones/Notificaciones";
 
 interface Props {
   idAsignacionDocente: number;
@@ -23,6 +24,32 @@ interface ActividadRA {
   nombre: string;
 }
 
+interface EstadoRA {
+  calculadas: number;
+  publicadas: number;
+  ultimoCalculo: string | null;
+  ultimaPublicacion: string | null;
+  calificaciones: {
+    idEstudiante: number;
+    notaFinal: number;
+    publicada: boolean;
+  }[];
+}
+
+const claveNota = (idActividad: number, idEstudiante: number) =>
+  `${idActividad}-${idEstudiante}`;
+
+// Los errores 400/403/404 llegan como texto plano; el 403 (Forbid) llega vacío.
+const errorRA = (error: any, porDefecto: string) =>
+  error?.response?.status === 403
+    ? "No tienes permiso para modificar esta asignación."
+    : mensajeError(error, porDefecto);
+
+const formatearFecha = (fecha: string | null) =>
+  fecha
+    ? new Date(fecha).toLocaleString("es-DO", { dateStyle: "short", timeStyle: "short" })
+    : null;
+
 const ModuloRA = ({
   idAsignacionDocente,
   estudiantes,
@@ -34,20 +61,71 @@ const ModuloRA = ({
 
   const [nombreRA, setNombreRA] = useState("");
   const [valorMaximo, setValorMaximo] = useState("");
+  const [codigoRA, setCodigoRA] = useState("");
+  const [aplicarATodos, setAplicarATodos] = useState(true);
+  const [raEditando, setRaEditando] = useState<RA | null>(null);
 
   const [idRA, setIdRA] = useState("");
   const [nombreActividad, setNombreActividad] =
     useState("");
 
- const [notas, setNotas] = useState<Record<string, string>>({});
+  // Notas en pantalla y las que hay guardadas en el backend (para saber qué cambió).
+  const [notas, setNotas] = useState<Record<string, string>>({});
+  const [originales, setOriginales] = useState<Record<string, string>>({});
+  const originalesRef = useRef<Record<string, string>>({});
+  const [notasCargadas, setNotasCargadas] = useState(false);
+  const [guardando, setGuardando] = useState(false);
 
-const [idsNotas, setIdsNotas] = useState<Record<string, number>>({});
+  // Estado del cálculo RA (GET /CalificacionesRA/asignacion/{id}).
+  const [estadoRA, setEstadoRA] = useState<EstadoRA | null>(null);
+
+  // Edición / eliminación de actividades.
+  const [actividadEditando, setActividadEditando] = useState<{
+    id: number;
+    nombre: string;
+    idResultadoAprendizaje: string;
+  } | null>(null);
+  const [procesandoActividad, setProcesandoActividad] = useState<number | null>(null);
 
   const [total, setTotal] = useState(0);
   const [faltante, setFaltante] = useState(100);
 
   const [raSeleccionado, setRaSeleccionado] =
     useState<number | null>(null);
+
+  const [busqueda, setBusqueda] = useState("");
+
+  /* =====================================================
+     ESTUDIANTES: ORDEN POR APELLIDO Y FILTRO
+  ===================================================== */
+
+  const normalizar = (texto: string) =>
+    texto
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .toLowerCase()
+      .trim();
+
+  const estudiantesOrdenados = useMemo(
+    () =>
+      [...estudiantes].sort(
+        (a, b) =>
+          (a.apellidos ?? "").localeCompare(b.apellidos ?? "", "es", { sensitivity: "base" }) ||
+          (a.nombres ?? "").localeCompare(b.nombres ?? "", "es", { sensitivity: "base" })
+      ),
+    [estudiantes]
+  );
+
+  const estudiantesVisibles = useMemo(() => {
+    const termino = normalizar(busqueda);
+    if (!termino) return estudiantesOrdenados;
+
+    return estudiantesOrdenados.filter((e) =>
+      normalizar(
+        `${e.apellidos ?? ""} ${e.nombres ?? ""} ${e.nombres ?? ""} ${e.apellidos ?? ""} ${e.matricula ?? ""}`
+      ).includes(termino)
+    );
+  }, [estudiantesOrdenados, busqueda]);
 
   /* =====================================================
      CARGAR RA
@@ -110,75 +188,193 @@ const [idsNotas, setIdsNotas] = useState<Record<string, number>>({});
 
   
 
-const cargarNotas = async () => {
-  try {
-    if (actividades.length === 0) {
-      return;
-    }
+  /* =====================================================
+     CARGAR NOTAS
+     conservarCambios: mantiene lo que el usuario escribió
+     y aún no guardó (p. ej. al crear o eliminar una actividad).
+  ===================================================== */
 
-    const nuevasNotas: Record<string, string> = {};
-    const nuevosIds: Record<string, number> = {};
+  const cargarNotas = async (conservarCambios = true) => {
+    // Mientras carga no se permite guardar: se mandaría null y se borrarían notas.
+    setNotasCargadas(false);
 
-    const respuestas = await Promise.all(
-      actividades.map((actividad) =>
-        api.get(
-          `/NotasCompetencias/actividad/${actividad.idActividadCompetencia}`
+    try {
+      const nuevasNotas: Record<string, string> = {};
+
+      const respuestas = await Promise.all(
+        actividades.map((actividad) =>
+          api.get(
+            `/NotasCompetencias/actividad/${actividad.idActividadCompetencia}`
+          )
         )
-      )
-    );
+      );
 
-    respuestas.forEach((res, index) => {
-      const actividad = actividades[index];
+      respuestas.forEach((res, index) => {
+        const actividad = actividades[index];
 
-      res.data.forEach((nota: any) => {
-        const key =
-          `${actividad.idActividadCompetencia}-${nota.idEstudiante}`;
-
-        nuevasNotas[key] = String(nota.nota);
-
-        nuevosIds[key] = nota.idNotaCompetencia;
+        (res.data ?? []).forEach((nota: any) => {
+          nuevasNotas[claveNota(actividad.idActividadCompetencia, nota.idEstudiante)] =
+            String(nota.nota);
+        });
       });
-    });
 
-    setNotas(nuevasNotas);
-    setIdsNotas(nuevosIds);
+      const anteriores = originalesRef.current;
+      originalesRef.current = nuevasNotas;
+      setOriginales(nuevasNotas);
 
-  } catch (error: any) {
-    console.error(
-      "Error cargando notas:",
-      error
-    );
+      setNotas((prev) => {
+        if (!conservarCambios) return nuevasNotas;
 
-    toast.error(
-      "No se pudieron cargar las notas guardadas."
-    );
-  }
-};
+        const combinadas = { ...nuevasNotas };
+        const idsVigentes = new Set(actividades.map((a) => String(a.idActividadCompetencia)));
+
+        Object.entries(prev).forEach(([k, valor]) => {
+          const editada = valor !== (anteriores[k] ?? "");
+          if (editada && idsVigentes.has(k.split("-")[0])) combinadas[k] = valor;
+        });
+
+        return combinadas;
+      });
+
+      setNotasCargadas(true);
+    } catch (error: any) {
+      console.error("Error cargando notas:", error);
+      setNotasCargadas(false);
+      toast.error("No se pudieron cargar las notas guardadas.");
+    }
+  };
+
+  /* =====================================================
+     ESTADO DEL CÁLCULO RA
+  ===================================================== */
+
+  const cargarEstado = async () => {
+    try {
+      const res = await api.get(`/CalificacionesRA/asignacion/${idAsignacionDocente}`);
+      setEstadoRA(res.data);
+    } catch (error: any) {
+      console.error("Error cargando estado RA:", error);
+    }
+  };
 
   /* =====================================================
      CARGAR DATOS
   ===================================================== */
-useEffect(() => {
-  cargarRA();
-  cargarActividades();
-}, [idAsignacionDocente]);
+  useEffect(() => {
+    cargarRA();
+    cargarActividades();
+    cargarEstado();
+  }, [idAsignacionDocente]);
 
-useEffect(() => {
-  if (actividades.length > 0) {
+  // Solo se recargan las notas cuando cambia el conjunto de actividades
+  // (no al renombrar o mover una actividad de RA).
+  const idsActividades = actividades
+    .map((a) => a.idActividadCompetencia)
+    .sort((a, b) => a - b)
+    .join(",");
+
+  useEffect(() => {
     cargarNotas();
-  }
-}, [actividades]);
+  }, [idsActividades]);
 
   /* =====================================================
-     CREAR RA
+     CAMBIOS SIN GUARDAR
   ===================================================== */
 
-  const crearRA = async (
+  const cambiosPendientes = useMemo(() => {
+    const claves = new Set([...Object.keys(notas), ...Object.keys(originales)]);
+    let cantidad = 0;
+    claves.forEach((k) => {
+      if ((notas[k] ?? "").trim() !== (originales[k] ?? "")) cantidad++;
+    });
+    return cantidad;
+  }, [notas, originales]);
+
+  const hayCambios = cambiosPendientes > 0;
+
+  useEffect(() => {
+    if (!hayCambios) return;
+
+    const alSalir = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+
+    // Enlaces del menú (navegación interna): pedir confirmación antes de salir.
+    const alHacerClic = (e: MouseEvent) => {
+      const enlace = (e.target as HTMLElement)?.closest?.("a[href]");
+      if (!enlace || enlace.getAttribute("target") === "_blank") return;
+
+      if (!window.confirm("Tienes notas sin guardar. ¿Salir de todos modos?")) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    window.addEventListener("beforeunload", alSalir);
+    document.addEventListener("click", alHacerClic, true);
+
+    return () => {
+      window.removeEventListener("beforeunload", alSalir);
+      document.removeEventListener("click", alHacerClic, true);
+    };
+  }, [hayCambios]);
+
+  /* =====================================================
+     CREAR / EDITAR RA
+  ===================================================== */
+
+  const limpiarFormularioRA = () => {
+    setRaEditando(null);
+    setCodigoRA("");
+    setNombreRA("");
+    setValorMaximo("");
+    setAplicarATodos(true);
+  };
+
+  const iniciarEdicionRA = (ra: RA) => {
+    setRaEditando(ra);
+    setCodigoRA(ra.codigo);
+    setNombreRA(ra.nombre);
+    setValorMaximo(String(ra.valorMaximo));
+    setAplicarATodos(true);
+
+    document
+      .querySelector(".ra-form")
+      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+
+  // Resume en qué otros cursos se aplicó (u omitió) el cambio.
+  const avisarOtrosCursos = (data: any) => {
+    const aplicados: any[] = data?.aplicadoEn ?? [];
+    const omitidos: any[] = data?.omitidos ?? [];
+
+    if (aplicados.length > 0) {
+      toast.info(
+        `También se aplicó en: ${aplicados.map((a) => a.curso).join(", ")}.`
+      );
+    }
+
+    if (omitidos.length > 0) {
+      toast.warning(
+        `No se aplicó en: ${omitidos
+          .map((o) => `${o.curso} (${o.motivo})`)
+          .join(", ")}`
+      );
+    }
+  };
+
+  const guardarRA = async (
     e: React.FormEvent
   ) => {
     e.preventDefault();
 
     const valor = Number(valorMaximo);
+
+    if (raEditando && !codigoRA.trim()) {
+      toast.warning("Escribe el código del RA.");
+      return;
+    }
 
     if (!nombreRA.trim()) {
       toast.warning("Escribe el nombre del RA.");
@@ -191,25 +387,78 @@ useEffect(() => {
     }
 
     try {
-      await api.post(
+      if (raEditando) {
+        const cuerpo = {
+          codigo: codigoRA.trim(),
+          nombre: nombreRA.trim(),
+          valorMaximo: valor,
+          aplicarATodos,
+        };
+        const url = `/ResultadosAprendizaje/${raEditando.idResultadoAprendizaje}`;
+
+        let res;
+
+        try {
+          res = await api.put(url, cuerpo);
+        } catch (error: any) {
+          // 409: hay estudiantes con notas acumuladas por encima del nuevo valor.
+          if (error?.response?.status !== 409) throw error;
+
+          const conflictos: any[] = error.response.data?.conflictos ?? [];
+          const detalle = conflictos
+            .map(
+              (c) =>
+                `${c.curso} – ${c.codigo}: ` +
+                (c.estudiantes ?? [])
+                  .map((s: any) => `${s.estudiante} (${s.notaAcumulada})`)
+                  .join(", ")
+            )
+            .join("\n");
+
+          const ok = await confirmar({
+            tipo: "advertencia",
+            titulo: "Hay notas por encima del nuevo valor",
+            mensaje:
+              `${mensajeError(error, "")}\n\n${detalle}`.trim(),
+            textoConfirmar: "Guardar de todos modos",
+            textoCancelar: "Cancelar",
+          });
+
+          if (!ok) return;
+
+          res = await api.put(`${url}?confirmar=true`, cuerpo);
+        }
+
+        limpiarFormularioRA();
+        await cargarRA();
+        toast.success("Resultado de aprendizaje actualizado.");
+        avisarOtrosCursos(res.data);
+        return;
+      }
+
+      const res = await api.post(
         `/ResultadosAprendizaje/asignacion/${idAsignacionDocente}`,
         {
-          nombre: nombreRA,
+          nombre: nombreRA.trim(),
           valorMaximo: valor,
+          aplicarATodos,
         }
       );
 
-      setNombreRA("");
-      setValorMaximo("");
+      limpiarFormularioRA();
 
       await cargarRA();
 
       toast.success(
         "Resultado de aprendizaje creado."
       );
+      avisarOtrosCursos(res.data);
     } catch (error: any) {
       toast.error(
-        mensajeError(error, "Error al crear RA.")
+        mensajeError(
+          error,
+          raEditando ? "Error al editar RA." : "Error al crear RA."
+        )
       );
     }
   };
@@ -376,7 +625,8 @@ const cambiarNota = (
 
   const numero = Number(valor);
 
-  if (isNaN(numero) || numero < 0) {
+  if (isNaN(numero) || numero < 0 || numero > 100) {
+    toast.warning("La nota debe estar entre 0 y 100.");
     return;
   }
 
@@ -403,185 +653,237 @@ const cambiarNota = (
 
 
   /* =====================================================
-     GUARDAR NOTA
+     GUARDAR (todas las casillas) Y CALCULAR
+     POST /CalificacionesRA/guardar-y-calcular
+     Se envían todas las actividades × todos los estudiantes;
+     casilla vacía → null (el backend borra esa nota).
   ===================================================== */
-const guardarNota = async (
-  idActividadCompetencia: number,
-  idEstudiante: number
-) => {
-  const key =
-    `${idActividadCompetencia}-${idEstudiante}`;
 
-  const notaTexto = notas[key];
-
-  if (
-    notaTexto === undefined ||
-    notaTexto === ""
-  ) {
-    toast.warning(
-      "Escribe una nota antes de guardar."
-    );
-
-    return;
-  }
-
-  const nota = Number(notaTexto);
-
-  if (isNaN(nota) || nota < 0) {
-    toast.warning(
-      "La nota debe ser un número válido."
-    );
-
-    return;
-  }
-
-  /* ============================================
-     VALIDACIÓN SUMATIVA DEL RA
-  ============================================ */
-
-  if (raActual) {
-    const totalOtrasActividades =
-      obtenerTotalEstudiante(
-        idEstudiante,
-        idActividadCompetencia
-      );
-
-    const nuevoTotal =
-      totalOtrasActividades + nota;
-
-    if (
-      nuevoTotal >
-      raActual.valorMaximo
-    ) {
-      toast.error(
-        `No puedes guardar esta nota. La suma sería ${nuevoTotal} y el RA permite máximo ${raActual.valorMaximo} puntos.`
-      );
-
+  const guardarTodo = async () => {
+    if (!notasCargadas) {
+      toast.warning("Espera a que terminen de cargar las notas.");
       return;
     }
-  }
 
-  try {
+    const payload: { idActividadCompetencia: number; idEstudiante: number; nota: number | null }[] = [];
+    let invalidas = 0;
 
-    const idNotaExistente =
-      idsNotas[key];
+    actividades.forEach((actividad) =>
+      estudiantes.forEach((estudiante) => {
+        const texto = (notas[claveNota(actividad.idActividadCompetencia, estudiante.idEstudiante)] ?? "").trim();
+        const nota = texto === "" ? null : Number(texto);
 
-    /* ============================================
-       SI YA EXISTE → ACTUALIZAR
-    ============================================ */
+        if (nota !== null && (isNaN(nota) || nota < 0 || nota > 100)) invalidas++;
 
-    if (idNotaExistente) {
-
-      await api.put(
-        `/NotasCompetencias/${idNotaExistente}`,
-        {
-          idActividadCompetencia,
-          idEstudiante,
+        payload.push({
+          idActividadCompetencia: actividad.idActividadCompetencia,
+          idEstudiante: estudiante.idEstudiante,
           nota,
-        }
-      );
+        });
+      })
+    );
 
-      toast.success(
-        "Nota actualizada correctamente."
-      );
-
+    if (invalidas > 0) {
+      toast.warning(`Hay ${invalidas} nota(s) fuera del rango 0 a 100. Corrígelas antes de guardar.`);
       return;
     }
 
-    /* ============================================
-       SI NO EXISTE → CREAR
-    ============================================ */
-
-    const res = await api.post(
-      "/NotasCompetencias",
-      {
-        idActividadCompetencia,
-        idEstudiante,
-        nota,
-      }
-    );
-
-    /* ============================================
-       GUARDAR EL ID DE LA NUEVA NOTA
-    ============================================ */
-
-    if (res.data?.idNotaCompetencia) {
-      setIdsNotas((prev) => ({
-        ...prev,
-        [key]:
-          res.data.idNotaCompetencia,
-      }));
+    if (!payload.length) {
+      toast.info("No hay actividades ni estudiantes para guardar.");
+      return;
     }
 
-    toast.success(
-      "Nota guardada correctamente."
-    );
+    setGuardando(true);
 
-  } catch (error: any) {
+    try {
+      const res = await api.post("/CalificacionesRA/guardar-y-calcular", {
+        idAsignacionDocente,
+        notas: payload,
+      });
 
-    console.error(
-      "Error guardando nota:",
-      error
-    );
+      const data = res.data ?? {};
 
-    toast.error(
-      error.response?.data ??
-        "Error al guardar la nota."
-    );
-  }
-};
+      if (data.calculado) {
+        toast.success(data.mensaje ?? "Notas guardadas y calculadas.", { autoClose: 4000 });
+      } else {
+        // Las notas sí se guardaron; solo falló el cálculo (p. ej. los RA no suman 100).
+        toast.warning(data.mensaje ?? "Notas guardadas, pero no se pudo calcular la nota RA.", {
+          autoClose: 7000,
+        });
+      }
+
+      if (Number(data.cambiosEnPublicadas) > 0) {
+        toast.info(
+          `Se actualizaron ${data.cambiosEnPublicadas} nota(s) RA que ya estaban publicadas.`,
+          { autoClose: 7000 }
+        );
+      }
+
+      await Promise.all([cargarNotas(false), cargarEstado()]);
+    } catch (error: any) {
+      console.error("Error guardando notas RA:", error);
+      toast.error(errorRA(error, "No se pudieron guardar las notas."));
+    } finally {
+      setGuardando(false);
+    }
+  };
 
   /* =====================================================
-     CALCULAR RA
+     EDITAR ACTIVIDAD
+     PUT /ActividadesCompetencias/ra/{id}
   ===================================================== */
 
-const calcularRA = async () => {
-  try {
-    await api.post(
-      `/CalificacionesRA/calcular?idAsignacionDocente=${idAsignacionDocente}`
-    );
+  const avisarRecalculo = (data: any) => {
+    if (data?.recalculado) {
+      toast.info(data.mensajeCalculo ?? "Las notas RA se recalcularon.", { autoClose: 5000 });
+    } else if (data?.mensajeCalculo) {
+      toast.warning(data.mensajeCalculo, { autoClose: 7000 });
+    }
+  };
 
-    toast.success("✓ Calificación anual por RA calculada correctamente.", {
-      autoClose: 3500,
+  const iniciarEdicionActividad = (actividad: ActividadRA) =>
+    setActividadEditando({
+      id: actividad.idActividadCompetencia,
+      nombre: actividad.nombre,
+      idResultadoAprendizaje: String(actividad.idResultadoAprendizaje),
     });
 
-  } catch (error: any) {
-    console.warn(
-      "El cálculo RA terminó con respuesta no esperada:",
-      error.response?.status
-    );
+  const guardarActividad = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!actividadEditando) return;
 
-    // No mostramos error rojo al maestro.
-    toast.success("✓ Calificación anual por RA procesada.", {
-      autoClose: 3500,
+    const nombre = actividadEditando.nombre.trim();
+
+    if (!nombre) {
+      toast.warning("El nombre de la actividad es obligatorio.");
+      return;
+    }
+
+    setProcesandoActividad(actividadEditando.id);
+
+    try {
+      const res = await api.put(`/ActividadesCompetencias/ra/${actividadEditando.id}`, {
+        nombre,
+        idResultadoAprendizaje: Number(actividadEditando.idResultadoAprendizaje),
+      });
+
+      toast.success(res.data?.mensaje ?? "Actividad actualizada correctamente.");
+      avisarRecalculo(res.data);
+
+      setActividadEditando(null);
+      await cargarActividades();
+      if (res.data?.recalculado) await cargarEstado();
+    } catch (error: any) {
+      toast.error(errorRA(error, "No se pudo actualizar la actividad."));
+    } finally {
+      setProcesandoActividad(null);
+    }
+  };
+
+  /* =====================================================
+     ELIMINAR ACTIVIDAD
+     DELETE /ActividadesCompetencias/ra/{id}
+     409 → tiene notas → confirmar → ?confirmar=true
+  ===================================================== */
+
+  const eliminarActividad = async (actividad: ActividadRA) => {
+    const ok = await confirmar({
+      tipo: "peligro",
+      titulo: "Eliminar actividad",
+      mensaje: `¿Eliminar la actividad "${actividad.nombre}"? Esta acción es definitiva.`,
+      textoConfirmar: "Eliminar",
+      textoCancelar: "Cancelar",
     });
-  }
-};
+
+    if (!ok) return;
+
+    const url = `/ActividadesCompetencias/ra/${actividad.idActividadCompetencia}`;
+    setProcesandoActividad(actividad.idActividadCompetencia);
+
+    try {
+      let res;
+
+      try {
+        res = await api.delete(url);
+      } catch (error: any) {
+        if (error?.response?.status !== 409) throw error;
+
+        const cantidad = error.response.data?.notas ?? 0;
+
+        const confirmado = await confirmar({
+          tipo: "peligro",
+          titulo: "La actividad tiene notas",
+          mensaje: `Esta actividad tiene ${cantidad} nota(s). Si la eliminas se borrarán también. ¿Continuar?`,
+          textoConfirmar: "Eliminar actividad y notas",
+          textoCancelar: "Cancelar",
+        });
+
+        if (!confirmado) return;
+
+        res = await api.delete(`${url}?confirmar=true`);
+      }
+
+      const eliminadas = Number(res.data?.notasEliminadas ?? 0);
+      toast.success(
+        `${res.data?.mensaje ?? "Actividad eliminada correctamente."}` +
+          (eliminadas > 0 ? ` Se borraron ${eliminadas} nota(s).` : "")
+      );
+      avisarRecalculo(res.data);
+
+      if (actividadEditando?.id === actividad.idActividadCompetencia) setActividadEditando(null);
+
+      // Al cambiar las actividades se recargan también las notas (efecto de idsActividades).
+      await Promise.all([cargarActividades(), cargarEstado()]);
+    } catch (error: any) {
+      toast.error(errorRA(error, "No se pudo eliminar la actividad."));
+    } finally {
+      setProcesandoActividad(null);
+    }
+  };
+
   /* =====================================================
      PUBLICAR RA
   ===================================================== */
 const publicarRA = async () => {
+  if (hayCambios) {
+    const seguir = await confirmar({
+      tipo: "advertencia",
+      titulo: "Hay notas sin guardar",
+      mensaje: "Las notas que no has guardado no se incluirán en la publicación. ¿Publicar de todos modos?",
+      textoConfirmar: "Publicar",
+      textoCancelar: "Cancelar",
+    });
+    if (!seguir) return;
+  }
+
   try {
-    await api.put(
+    const res = await api.put(
       `/CalificacionesRA/publicar?idAsignacionDocente=${idAsignacionDocente}`
     );
 
-    toast.success("✓ Calificaciones por RA publicadas correctamente.", {
-      autoClose: 3500,
-    });
-
-  } catch (error: any) {
-    console.warn(
-      "La publicación RA terminó con respuesta no esperada:",
-      error.response?.status
+    toast.success(
+      res.data?.mensaje ?? "Calificaciones por RA publicadas correctamente.",
+      { autoClose: 3500 }
     );
-
-    // No mostramos el error rojo.
-    toast.success("✓ Calificaciones por RA publicadas.", {
-      autoClose: 3500,
-    });
+    await cargarEstado();
+  } catch (error: any) {
+    toast.error(
+      errorRA(error, "No se pudieron publicar las notas RA.")
+    );
   }
 };
+
+  // Nota RA final calculada por el backend, por estudiante.
+  const notaFinalPorEstudiante = useMemo(() => {
+    const mapa: Record<number, { notaFinal: number; publicada: boolean }> = {};
+    (estadoRA?.calificaciones ?? []).forEach((c: any) => {
+      mapa[c.idEstudiante ?? c.IdEstudiante] = {
+        notaFinal: c.notaFinal ?? c.NotaFinal,
+        publicada: Boolean(c.publicada ?? c.Publicada),
+      };
+    });
+    return mapa;
+  }, [estadoRA]);
 
   /* =====================================================
      NOTAS REGISTRADAS
@@ -850,25 +1152,43 @@ const publicarRA = async () => {
       ================================================= */}
 
       <form
-        onSubmit={crearRA}
-        className="ra-create-card"
+        onSubmit={guardarRA}
+        className={`ra-create-card ra-form ${
+          raEditando ? "editing" : ""
+        }`}
       >
 
         <div className="ra-create-icon">
-          +
+          {raEditando ? "✎" : "+"}
         </div>
 
         <div className="ra-create-title">
 
           <strong>
-            Nuevo Resultado de Aprendizaje
+            {raEditando
+              ? `Editar ${raEditando.codigo}`
+              : "Nuevo Resultado de Aprendizaje"}
           </strong>
 
           <span>
-            Define un RA y asigna su valor máximo.
+            {raEditando
+              ? "Modifica el código, el nombre o el valor máximo."
+              : "Define un RA y asigna su valor máximo."}
           </span>
 
         </div>
+
+
+        {raEditando && (
+          <input
+            placeholder="Código"
+            value={codigoRA}
+            maxLength={10}
+            onChange={(e) =>
+              setCodigoRA(e.target.value.toUpperCase())
+            }
+          />
+        )}
 
 
         <input
@@ -900,8 +1220,34 @@ const publicarRA = async () => {
           type="submit"
           className="ra-create-button"
         >
-          Agregar RA
+          {raEditando ? "Guardar cambios" : "Agregar RA"}
         </button>
+
+
+        <div className="ra-form-options">
+
+          <label className="ra-checkbox">
+            <input
+              type="checkbox"
+              checked={aplicarATodos}
+              onChange={(e) =>
+                setAplicarATodos(e.target.checked)
+              }
+            />
+            Aplicar también a mis otros cursos de esta materia
+          </label>
+
+          {raEditando && (
+            <button
+              type="button"
+              className="ra-cancel-button"
+              onClick={limpiarFormularioRA}
+            >
+              Cancelar edición
+            </button>
+          )}
+
+        </div>
 
       </form>
 
@@ -945,6 +1291,9 @@ const publicarRA = async () => {
                   <th>
                     Valor máximo
                   </th>
+                  <th>
+                    Acciones
+                  </th>
                 </tr>
 
               </thead>
@@ -980,6 +1329,18 @@ const publicarRA = async () => {
                       <span className="pts">
                         pts
                       </span>
+
+                    </td>
+
+                    <td>
+
+                      <button
+                        type="button"
+                        className="ra-edit-button"
+                        onClick={() => iniciarEdicionRA(ra)}
+                      >
+                        Editar
+                      </button>
 
                     </td>
 
@@ -1180,25 +1541,105 @@ const publicarRA = async () => {
 
               <div className="ra-activity-pills">
 
-                {actividadesActuales.map(
-                  (actividad) => (
+                {actividadesActuales.map((actividad) => {
+                  const id = actividad.idActividadCompetencia;
+                  const ocupada = procesandoActividad === id;
 
-                    <div
-                      key={
-                        actividad.idActividadCompetencia
-                      }
-                      className="ra-activity-pill"
-                    >
+                  if (actividadEditando?.id === id) {
+                    return (
+                      <form
+                        key={id}
+                        className="ra-activity-edit"
+                        onSubmit={guardarActividad}
+                      >
+                        <input
+                          aria-label="Nombre de la actividad"
+                          value={actividadEditando.nombre}
+                          autoFocus
+                          onChange={(e) =>
+                            setActividadEditando({ ...actividadEditando, nombre: e.target.value })
+                          }
+                        />
 
+                        <select
+                          aria-label="Resultado de aprendizaje"
+                          value={actividadEditando.idResultadoAprendizaje}
+                          onChange={(e) =>
+                            setActividadEditando({
+                              ...actividadEditando,
+                              idResultadoAprendizaje: e.target.value,
+                            })
+                          }
+                        >
+                          {ras.map((ra) => (
+                            <option key={ra.idResultadoAprendizaje} value={ra.idResultadoAprendizaje}>
+                              {ra.codigo} - {ra.nombre}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button type="submit" className="guardar" disabled={ocupada}>
+                          {ocupada ? "Guardando..." : "Guardar"}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={ocupada}
+                          onClick={() => setActividadEditando(null)}
+                        >
+                          Cancelar
+                        </button>
+                      </form>
+                    );
+                  }
+
+                  return (
+                    <div key={id} className="ra-activity-pill">
                       <span />
 
                       {actividad.nombre}
 
+                      <button
+                        type="button"
+                        className="ra-activity-action"
+                        title="Editar actividad"
+                        aria-label={`Editar ${actividad.nombre}`}
+                        disabled={ocupada}
+                        onClick={() => iniciarEdicionActividad(actividad)}
+                      >
+                        <Pencil size={12} />
+                      </button>
+
+                      <button
+                        type="button"
+                        className="ra-activity-action eliminar"
+                        title="Eliminar actividad"
+                        aria-label={`Eliminar ${actividad.nombre}`}
+                        disabled={ocupada}
+                        onClick={() => eliminarActividad(actividad)}
+                      >
+                        <Trash2 size={12} />
+                      </button>
                     </div>
+                  );
+                })}
 
-                  )
-                )}
+              </div>
 
+
+              {/* =================================================
+                  FILTRO DE ESTUDIANTES
+              ================================================= */}
+
+              <div className="ra-student-filter">
+                <input
+                  type="search"
+                  placeholder="Buscar estudiante por apellido, nombre o matrícula..."
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                />
+                <span>
+                  {estudiantesVisibles.length} de {estudiantes.length} estudiantes
+                </span>
               </div>
 
 
@@ -1236,6 +1677,10 @@ const publicarRA = async () => {
                         Total RA
                       </th>
 
+                      <th className="ra-total-column" title="Nota anual por RA calculada por el sistema">
+                        Nota final
+                      </th>
+
                     </tr>
 
                   </thead>
@@ -1243,7 +1688,15 @@ const publicarRA = async () => {
 
                   <tbody>
 
-                    {estudiantes.map(
+                    {estudiantesVisibles.length === 0 && (
+                      <tr>
+                        <td colSpan={actividadesActuales.length + 3}>
+                          No se encontraron estudiantes.
+                        </td>
+                      </tr>
+                    )}
+
+                    {estudiantesVisibles.map(
                       (estudiante) => {
 
                         const totalEstudiante =
@@ -1270,17 +1723,7 @@ const publicarRA = async () => {
 
                               <div className="ra-avatar">
 
-                                {(
-                                  `${estudiante.nombres ?? ""} ${
-                                    estudiante.apellidos ?? ""
-                                  }`
-                                )
-                                  .trim()
-                                  .substring(
-                                    0,
-                                    2
-                                  )
-                                  .toUpperCase()}
+                                {estudiantesOrdenados.indexOf(estudiante) + 1}
 
                               </div>
 
@@ -1288,10 +1731,11 @@ const publicarRA = async () => {
 
                                 <strong>
                                   {
-                                    estudiante.nombres
-                                  }{" "}
-                                  {
                                     estudiante.apellidos
+                                  }
+                                  {", "}
+                                  {
+                                    estudiante.nombres
                                   }
                                 </strong>
 
@@ -1333,6 +1777,13 @@ const publicarRA = async () => {
                                       max={
                                         maximo
                                       }
+                                      step="0.01"
+                                      disabled={guardando || !notasCargadas}
+                                      className={
+                                        (notas[key] ?? "").trim() !== (originales[key] ?? "")
+                                          ? "sin-guardar"
+                                          : ""
+                                      }
                                       value={
                                         notas[key] ??
                                         ""
@@ -1351,19 +1802,6 @@ const publicarRA = async () => {
                                     <small className="ra-input-limit">
                                       máx. {maximo}
                                     </small>
-
-                                    <button
-                                      type="button"
-                                      className="ra-save-note"
-                                      onClick={() =>
-                                        guardarNota(
-                                          actividad.idActividadCompetencia,
-                                          estudiante.idEstudiante
-                                        )
-                                      }
-                                    >
-                                      Guardar
-                                    </button>
 
                                   </td>
 
@@ -1399,6 +1837,23 @@ const publicarRA = async () => {
                                 </small>
                               )}
 
+                            </td>
+
+                            {/* NOTA FINAL (backend) */}
+
+                            <td className="ra-final-cell">
+                              {notaFinalPorEstudiante[estudiante.idEstudiante] ? (
+                                <>
+                                  <strong>
+                                    {notaFinalPorEstudiante[estudiante.idEstudiante].notaFinal}
+                                  </strong>
+                                  {notaFinalPorEstudiante[estudiante.idEstudiante].publicada && (
+                                    <small>Publicada</small>
+                                  )}
+                                </>
+                              ) : (
+                                <span>—</span>
+                              )}
                             </td>
 
                           </tr>
@@ -1447,11 +1902,22 @@ const publicarRA = async () => {
 
       <footer className="ra-actions">
 
-        <div className="ra-save-state">
+        <div className={`ra-save-state ${hayCambios ? "pendiente" : ""}`}>
 
           <span />
 
-          Evaluación anual por RA
+          <div>
+            {hayCambios
+              ? `${cambiosPendientes} ${cambiosPendientes === 1 ? "cambio" : "cambios"} sin guardar`
+              : "Todo guardado"}
+
+            {estadoRA && (
+              <small>
+                {estadoRA.calculadas} calculadas · {estadoRA.publicadas} publicadas
+                {estadoRA.ultimoCalculo && ` · último cálculo ${formatearFecha(estadoRA.ultimoCalculo)}`}
+              </small>
+            )}
+          </div>
 
         </div>
 
@@ -1461,15 +1927,18 @@ const publicarRA = async () => {
           <button
             type="button"
             className="ra-btn outline"
-            onClick={calcularRA}
+            onClick={guardarTodo}
+            disabled={guardando || !notasCargadas || actividades.length === 0}
+            title="Guarda todas las notas y calcula la nota anual por RA"
           >
-            Calcular nota anual RA
+            {guardando ? "Guardando..." : "Guardar"}
           </button>
 
           <button
             type="button"
             className="ra-btn primary"
             onClick={publicarRA}
+            disabled={guardando}
           >
             Publicar nota anual RA
             <span>→</span>
